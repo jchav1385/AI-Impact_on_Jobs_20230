@@ -1,1 +1,424 @@
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+from scipy import stats
+from scipy.stats import chi2_contingency
+from scipy.stats import f_oneway
+from statsmodels.stats.multicomp import pairwise_tukeyhsd
+from statsmodels.stats.proportion import proportions_ztest
 
+
+
+#dataset (CSV) using (raw link), hosted on GitHub
+url= "https://raw.githubusercontent.com/jchav1385/AI-Impact_on_Jobs_20230/refs/heads/main/AI_Impact_on_Jobs_2030.csv"
+ai_jobs = pd.read_csv(url)
+
+display(ai_jobs.head())
+display("Data Type:\n", ai_jobs.dtypes)
+print("Original shape:", ai_jobs.shape)
+
+###I want to make sure my data is clean before doing math on it. I will check for missing values and duplicates, and drop them so they don't cause calculation errors later.
+display("Missing Values:\n", ai_jobs.isnull().sum())
+ai_jobs = ai_jobs.dropna()
+
+num_duplicates = ai_jobs.duplicated().sum()
+print(f"\nNumber of duplicates: {num_duplicates}")
+ai_jobs = ai_jobs.drop_duplicates()
+
+####I want to make sure the numbers make logical sense. For example, years of experience and salary cannot be negative numbers. I am filtering the dataframe to only keep valid rows.
+ai_jobs = ai_jobs[ai_jobs['Years_Experience'] >= 0]
+ai_jobs = ai_jobs[ai_jobs['Average_Salary_USD'] > 0]
+print("Shape after fixing invalid entries:", ai_jobs.shape)
+
+###categorize the AI Replacement Risk score into High, Medium, or Low.
+remote_dict = {'Yes': 1, 'No': 0, 'Hybrid': 2}
+ai_jobs['Remote_Code'] = ai_jobs['Remote_Work_Possibility'].map(remote_dict)
+
+
+def get_risk_category(score):
+    if score >= 0.70:
+        return 'High Risk'
+    elif score >= 0.40:
+        return 'Medium Risk'
+    else:
+        return 'Low Risk'
+
+ai_jobs['Risk_Category'] = ai_jobs['AI_Replacement_Risk'].apply(get_risk_category)
+display(ai_jobs[['Job_Title', 'Remote_Work_Possibility', 'Remote_Code', 'Risk_Category']].head())
+
+###I want to look specifically into the relationship between Industry, Education Level, AI Replacement Risk, Average Salary, AI Tool Usage, and Company Size.
+columns_to_keep = [
+    'Industry',
+    'Education_Level',
+    'AI_Replacement_Risk',
+    'Average_Salary_USD',
+    'AI_Tool_Usage',
+    'Company_Size'
+]
+
+ai_analysis_df = ai_jobs[columns_to_keep]
+display(ai_analysis_df.head())
+
+###I am creating separate variables for each filter to keep the logic simple and avoid mistakes. Then, I will apply these filters to the data one by one.
+target_education = 'Bachelor'
+min_salary = 100000
+target_company_size = 'Enterprise'
+target_ai_usage = 'High'
+
+cond_edu = ai_analysis_df['Education_Level'] == target_education
+filtered_df = ai_analysis_df[cond_edu]
+
+cond_sal = filtered_df['Average_Salary_USD'] >= min_salary
+filtered_df = filtered_df[cond_sal]
+
+cond_comp = filtered_df['Company_Size'] == target_company_size
+filtered_df = filtered_df[cond_comp]
+
+cond_ai = filtered_df['AI_Tool_Usage'] == target_ai_usage
+filtered_df = filtered_df[cond_ai]
+
+print("Shape of my data after applying all filters:", filtered_df.shape)
+
+###I will calculate the average AI Replacement Risk and Average Salary for each industry in this specific subset.
+industry_grouped = filtered_df.groupby('Industry')[['AI_Replacement_Risk', 'Average_Salary_USD']].mean()
+
+industry_grouped = industry_grouped.sort_values(by='AI_Replacement_Risk', ascending=False)
+
+print("Average AI Risk and Salary by Industry (Filtered Subset):")
+display(industry_grouped)
+
+###Histogram
+plt.figure(figsize=(10, 5))
+sns.histplot(ai_jobs['Average_Salary_USD'], bins=20, color='blue')
+plt.title('Distribution of Average Salaries')
+plt.xlabel('Average Salary (USD)')
+plt.ylabel('Count of Jobs')
+plt.show()
+
+###Boxplot
+plt.figure(figsize=(10, 5))
+education_order=['High School','Bachelor', 'Master', 'PhD']
+sns.boxplot(x='Education_Level',
+            y='Average_Salary_USD',
+            data=ai_jobs,
+order=education_order)
+
+
+plt.title('Average Salary by Education Level')
+plt.xlabel('Education Level')
+plt.ylabel('Average Salary (USD)')
+plt.show()
+
+###Scatter Plot
+plt.figure(figsize=(10, 6))
+sns.scatterplot(
+    x='AI_Replacement_Risk',
+    y='Average_Salary_USD',
+    hue='AI_Tool_Usage',
+    data=ai_jobs,
+    alpha=0.5
+)
+
+plt.title('AI Replacement Risk vs. Salary by AI Tool Usage')
+plt.xlabel('AI Replacement Risk Score')
+plt.ylabel('Average Salary (USD)')
+plt.legend(title='AI Tool Usage')
+plt.show()
+
+###Proportion (probabilities) based on Observed Data###
+###total number of rows in my dataset to calculate overall proportions.###
+total_jobs = len(ai_jobs)
+print(f"Total jobs in the sample: {total_jobs}")
+
+cond_high_risk = (ai_jobs['Risk_Category'] == 'High Risk')
+cond_high_usage = (ai_jobs['AI_Tool_Usage'] == 'High')
+
+high_risk_and_usage = ai_jobs[cond_high_risk & cond_high_usage]
+
+#Calculating the probability
+prob_and = len(high_risk_and_usage) / total_jobs
+print(f"P(High Risk AND High AI Usage) = {prob_and:.4f}")
+
+cond_master = (ai_jobs['Education_Level'] == 'Master')
+cond_salary = (ai_jobs['Average_Salary_USD'] > 150000)
+
+# Filtering the dataset for either condition
+master_or_salary = ai_jobs[cond_master | cond_salary]
+
+# Calculating the probability
+prob_or = len(master_or_salary) / total_jobs
+print(f"P(Master's Degree OR Salary over $150k) = {prob_or:.4f}")
+
+
+###Conditional Probability###
+risk_usage_crosstab = pd.crosstab(ai_jobs['AI_Tool_Usage'], ai_jobs['Risk_Category'])
+
+print("Contingency Table (AI Tool Usage vs. Risk Category):")
+display(risk_usage_crosstab)
+
+
+### P(High Risk | High Usage)###
+high_usage_total = risk_usage_crosstab.loc['High'].sum()
+high_risk_given_high_usage_count = risk_usage_crosstab.loc['High', 'High Risk']
+
+prob_cond_1 = high_risk_given_high_usage_count / high_usage_total
+print(f"P(High Risk | High Usage) = {prob_cond_1:.4f}")
+
+
+###P(High Usage | High Risk)##
+high_risk_total = risk_usage_crosstab['High Risk'].sum()
+high_usage_given_high_risk_count = risk_usage_crosstab.loc['High', 'High Risk']
+
+prob_cond_2 = high_usage_given_high_risk_count / high_risk_total
+print(f"P(High Usage | High Risk) = {prob_cond_2:.4f}")
+
+
+####Distribution histogram####
+plt.figure(figsize=(8, 5))
+sns.histplot(ai_jobs['Average_Salary_USD'], kde=True, color='blue')
+plt.title('Histogram of Average Salary')
+plt.xlabel('Average Salary (USD)')
+plt.ylabel('Frequency')
+plt.show()
+
+###QQ Plot###
+plt.figure(figsize=(8, 5))
+stats.probplot(ai_jobs['Average_Salary_USD'], dist="norm", plot=plt)
+plt.title('QQ Plot of Average Salary')
+plt.show()
+
+###Statistical Measures###
+clean_salary = ai_jobs['Average_Salary_USD'].dropna()
+
+salary_skew = stats.skew(clean_salary)
+salary_kurtosis = stats.kurtosis(clean_salary)
+
+print(f"Skewness: {salary_skew:.4f}")
+print(f"Kurtosis: {salary_kurtosis:.4f}")
+
+pop_mean_salary = ai_jobs['Average_Salary_USD'].mean()
+pop_std_salary = ai_jobs['Average_Salary_USD'].std()
+n = 100
+std_error = pop_std_salary / np.sqrt(n)
+
+print(f"Population Mean: ${pop_mean_salary:.2f}")
+print(f"Population Std Dev: ${pop_std_salary:.2f}")
+print(f"Standard Error (for n=100): ${std_error:.2f}")
+
+
+target_salary_1 = 110000
+prob_less_than = stats.norm.cdf(target_salary_1, loc=pop_mean_salary, scale=std_error)
+print(f"P(Sample Mean less than $110,000) = {prob_less_than:.4f}")
+
+
+target_salary_2 = 130000
+prob_greater_than = 1 - stats.norm.cdf(target_salary_2, loc=pop_mean_salary, scale=std_error)
+print(f"P(Sample Mean is greater than $130,000) = {prob_greater_than:.4f}")
+
+
+lower_bound = 115000
+upper_bound = 125000
+
+cdf_upper = stats.norm.cdf(upper_bound, loc=pop_mean_salary, scale=std_error)
+cdf_lower = stats.norm.cdf(lower_bound, loc=pop_mean_salary, scale=std_error)
+
+prob_between = cdf_upper - cdf_lower
+print(f"P($115,000 < Sample Mean < $125,000) = {prob_between:.4f}")
+
+
+###Confidence Intervals###
+###Unknown###
+salary_data = ai_jobs['Average_Salary_USD'].dropna()
+
+n_salary = len(salary_data)
+sample_mean_salary = salary_data.mean()
+sample_std_salary = salary_data.std(ddof=1)
+
+se_salary = sample_std_salary / np.sqrt(n_salary)
+#5% Confidence Interval using the T-distribution
+ci_salary = stats.t.interval(0.95, df=n_salary-1, loc=sample_mean_salary, scale=se_salary)
+
+print(f"Sample Mean Salary: ${sample_mean_salary:.2f}")
+print(f"95% Confidence Interval (T-distribution): ${ci_salary[0]:.2f} to ${ci_salary[1]:.2f}")
+
+
+###Known###
+experience_data = ai_jobs['Years_Experience'].dropna()
+n_experience = len(experience_data)
+sample_mean_experience = experience_data.mean()
+
+known_sigma_experience = 5.5
+se_experience = known_sigma_experience / np.sqrt(n_experience)
+
+#95% Confidence Interval using the Z-distribution
+ci_experience = stats.norm.interval(0.95, loc=sample_mean_experience, scale=se_experience)
+
+print(f"Sample Mean Experience: {sample_mean_experience:.2f} years")
+print(f"95% Confidence Interval (Z-distribution): {ci_experience[0]:.2f} to {ci_experience[1]:.2f} years")
+
+
+####Confidence Interval for a Proportion####
+risk_data = ai_jobs['Risk_Category'].dropna()
+n_risk = len(risk_data)
+
+cond_high_risk = (risk_data == 'High Risk')
+high_risk_subset = risk_data[cond_high_risk]
+high_risk_count = len(high_risk_subset)
+
+p_hat = high_risk_count / n_risk
+
+cond_1 = n_risk * p_hat
+cond_2 = n_risk * (1 - p_hat)
+
+print(f"Condition check (np): {cond_1:.2f}")
+print(f"Condition check n(1-p): {cond_2:.2f}")
+print("Since both are >= 10, the normal approximation is valid.\n")
+
+se_prop = np.sqrt((p_hat * (1 - p_hat)) / n_risk)
+ci_prop = stats.norm.interval(0.95, loc=p_hat, scale=se_prop)
+
+print(f"Sample Proportion of High Risk Jobs: {p_hat:.4f}")
+print(f"95% Confidence Interval: {ci_prop[0]:.4f} to {ci_prop[1]:.4f}")
+
+
+####Hypothesis Testing####
+###One-Sample T-Test for a Mean###
+salary_data = ai_jobs['Average_Salary_USD'].dropna()
+
+claimed_mean = 100000
+alpha = 0.05
+t_stat_1, p_value_1 = stats.ttest_1samp(salary_data, claimed_mean)
+
+print(f"Test Statistic (t): {t_stat_1:.4f}")
+print(f"P-value: {p_value_1:.4f}\n")
+
+if p_value_1 < alpha:
+    print("Decision: Reject the null hypothesis.")
+    print("Conclusion: There is statistically significant evidence that the true average salary differs from $100,000.")
+else:
+    print("Decision: Fail to reject the null hypothesis.")
+    print("Conclusion: There is not enough statistical evidence to conclude that the true average salary differs from $100,000.")
+
+####Two-Sample Independent T-Test for Means####
+cond_bach = (ai_jobs['Education_Level'] == 'Bachelor')
+bachelor_salaries = ai_jobs[cond_bach]['Average_Salary_USD'].dropna()
+
+cond_mast = (ai_jobs['Education_Level'] == 'Master')
+master_salaries = ai_jobs[cond_mast]['Average_Salary_USD'].dropna()
+alpha = 0.05
+t_stat_2, p_value_2 = stats.ttest_ind(bachelor_salaries, master_salaries)
+
+print(f"Test Statistic (t): {t_stat_2:.4f}")
+print(f"P-value: {p_value_2:.4f}\n")
+
+if p_value_2 < alpha:
+    print("Decision: Reject the null hypothesis.")
+    print("Conclusion: There is statistically significant evidence that the average salary differs between Bachelor and Master degree holders.")
+else:
+    print("Decision: Fail to reject the null hypothesis.")
+    print("Conclusion: There is not enough statistical evidence to conclude that salaries differ based on these two degrees.")
+
+
+####One-Sample Z-Test for Proportions####
+risk_col = ai_jobs['Risk_Category'].dropna()
+total_jobs = len(risk_col)
+
+cond_high_risk_test = (risk_col == 'High Risk')
+high_risk_subset = risk_col[cond_high_risk_test]
+high_risk_count = len(high_risk_subset)
+
+claimed_proportion = 0.30
+alpha = 0.05
+z_stat_3, p_value_3 = proportions_ztest(count=high_risk_count, nobs=total_jobs, value=claimed_proportion)
+
+print(f"Test Statistic (Z): {z_stat_3:.4f}")
+print(f"P-value: {p_value_3:.4f}\n")
+
+if p_value_3 < alpha:
+    print("Decision: Reject the null hypothesis.")
+    print("Conclusion: There is statistically significant evidence that the proportion of high-risk jobs is different from 30%.")
+else:
+    print("Decision: Fail to reject the null hypothesis.")
+    print("Conclusion: There is not enough statistical evidence to say the proportion differs from 30%.")
+
+
+
+####Chi-Square Tests####
+contingency_ind = pd.crosstab(ai_jobs['Education_Level'], ai_jobs['AI_Tool_Usage'])
+chi2_ind, p_value_ind, dof_ind, expected_ind = chi2_contingency(contingency_ind)
+
+print("Observed Values (Education vs. AI Tool Usage):")
+display(contingency_ind)
+
+print("\nExpected Values (if they were completely independent):")
+expected_df_ind = pd.DataFrame(expected_ind, index=contingency_ind.index, columns=contingency_ind.columns)
+display(round(expected_df_ind, 2))
+
+print(f"\nChi-square Statistic: {chi2_ind:.4f}")
+print(f"Degrees of Freedom: {dof_ind}")
+print(f"P-value: {p_value_ind:.4f}\n")
+
+alpha = 0.05
+if p_value_ind < alpha:
+    print("Decision: Reject the null hypothesis.")
+    print("Interpretation: There is a statistically significant association between a person's Education Level and their AI Tool Usage.")
+else:
+    print("Decision: Fail to reject the null hypothesis.")
+    print("Interpretation: There is not enough evidence to suggest an association between Education Level and AI Tool Usage. They appear to be independent.")
+
+
+###Chi-Square Test for Homogeneity####
+cond_health = (ai_jobs['Industry'] == 'Healthcare')
+cond_it = (ai_jobs['Industry'] == 'Information Technology')
+two_industries_df = ai_jobs[cond_health | cond_it]
+
+contingency_homo = pd.crosstab(two_industries_df['Industry'], two_industries_df['Risk_Category'])
+chi2_homo, p_value_homo, dof_homo, expected_homo = chi2_contingency(contingency_homo)
+
+print("Observed Values (Industry vs. Risk Category):")
+display(contingency_homo)
+
+print("\nExpected Values (if the distributions were perfectly homogeneous):")
+expected_df_homo = pd.DataFrame(expected_homo, index=contingency_homo.index, columns=contingency_homo.columns)
+display(round(expected_df_homo, 2))
+
+print(f"\nChi-square Statistic: {chi2_homo:.4f}")
+print(f"Degrees of Freedom: {dof_homo}")
+print(f"P-value: {p_value_homo:.4f}\n")
+
+if p_value_homo < alpha:
+    print("Decision: Reject the null hypothesis.")
+    print("Interpretation: The distribution of AI replacement risk categories significantly differs between the Healthcare and Information Technology industries.")
+else:
+    print("Decision: Fail to reject the null hypothesis.")
+    print("Interpretation: There is no strong evidence that the distribution of AI replacement risk differs between Healthcare and IT. They appear to be homogeneous.")
+
+
+####Additional Assessment####
+degrees_to_keep = ['Bachelor', 'Master', 'PhD']
+cond_degrees = ai_jobs['Education_Level'].isin(degrees_to_keep)
+anova_data = ai_jobs[cond_degrees].dropna(subset=['Average_Salary_USD', 'Education_Level'])
+
+plt.figure(figsize=(8, 5))
+sns.boxplot(x='Education_Level', y='Average_Salary_USD', data=anova_data, order=degrees_to_keep)
+plt.title("Salary Distribution by Education Level")
+plt.xlabel("Education Level")
+plt.ylabel("Average Salary (USD)")
+plt.show()
+
+
+###One-Way ANOVA###
+groups = anova_data.groupby('Education_Level')['Average_Salary_USD'].apply(list)
+f_stat, p_value_anova = f_oneway(*groups)
+
+print(f"F-statistic: {f_stat:.4f}")
+print(f"P-value: {p_value_anova:.4f}\n")
+
+alpha = 0.05
+if p_value_anova < alpha:
+    print("Decision: Reject the null hypothesis.")
+    print("Conclusion: At least one education group has a significantly different average salary. Running Tukey's HSD to find out which one...")
+else:
+    print("Decision: Fail to reject the null hypothesis.")
+    print("Conclusion: There is no significant difference in salaries across the three education levels.")
